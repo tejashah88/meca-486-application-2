@@ -1,0 +1,47 @@
+' Test01_Move_Axis_R.dmc
+' Move Axis C forward 5 revolutions, wait 0.5 s, move backward 5 revolutions,
+' wait 0.5 s, then repeat on loop.
+
+' === Physical Parameters ===
+pi      = 3.14159265   ' circumference constant
+rolDiam = 1.5          ' roller wheel diameter (in)
+rolCPR  = 8192         ' encoder counts per revolution (count/rev)
+
+' === Motion Parameters ===
+distRev = 5            ' move distance (rev)
+testVel = 2            ' velocity (in/s)
+testAcc = 4            ' acceleration / deceleration (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis C linear: distance_in / (pi * diameter) = revolutions, revolutions * CPR = counts
+distC = @INT[distRev * rolCPR]
+velC  = @INT[(testVel / (pi * rolDiam)) * rolCPR]
+accC  = @INT[(testAcc / (pi * rolDiam)) * rolCPR]
+
+' === Initialization ===
+ST C           ;' stop roller if already moving
+AM C           ;' wait for roller to come to a full stop
+MO C           ;' cut power to roller motor
+CEC=2          ;' reverse encoder direction to match physical motor rotation
+DP ,,0         ;' define current roller position as zero reference
+SH C           ;' energize roller motor and hold position
+AC ,,accC      ;' set roller ramp-up rate (counts/s^2)
+DC ,,accC      ;' set roller ramp-down rate (counts/s^2)
+SP ,,velC      ;' set roller cruising speed (counts/s)
+
+' === Main Loop ===
+#loop
+PR ,,distC     ;' queue forward move of distRev revolutions
+BG C           ;' start roller moving forward
+AM C           ;' wait for forward move to complete
+WT 500         ;' hold roller stationary for 0.5 s
+
+PR ,,-distC    ;' queue return move of distRev revolutions
+BG C           ;' start roller moving backward
+AM C           ;' wait for return move to complete
+WT 500         ;' hold roller stationary for 0.5 s
+
+JP #loop       ;' repeat cycle indefinitely
+
+MO C           ;' de-energize roller motor
+EN

@@ -1,0 +1,46 @@
+' Test03_Move_Axis_R_Trap_Profile.dmc
+' Move Axis C forward then backward once using a trapezoidal motion profile.
+' Separate variables for acceleration ramp, max velocity, and deceleration ramp.
+' Runs once, does not loop.
+
+' === Physical Parameters ===
+pi      = 3.14159265   ' circumference constant
+rolDiam = 1.5          ' roller wheel diameter (in)
+rolCPR  = 8192         ' encoder counts per revolution (count/rev)
+
+' === Motion Parameters ===
+distIn  = 20           ' move distance (in)
+trapVel = 8            ' max (slew) velocity (in/s)
+trapAcc = 6            ' acceleration ramp (in/s^2)
+trapDec = 4            ' deceleration ramp (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis C linear: distance_in / (pi * diameter) = revolutions, revolutions * CPR = counts
+distC = @INT[(distIn  / (pi * rolDiam)) * rolCPR]
+velC  = @INT[(trapVel / (pi * rolDiam)) * rolCPR]
+accC  = @INT[(trapAcc / (pi * rolDiam)) * rolCPR]
+decC  = @INT[(trapDec / (pi * rolDiam)) * rolCPR]
+
+' === Initialization ===
+ST C           ;' stop roller if already moving
+AM C           ;' wait for roller to come to a full stop
+MO C           ;' cut power to roller motor
+CEC=2          ;' reverse encoder direction to match physical motor rotation
+DP ,,0         ;' define current roller position as zero reference
+SH C           ;' energize roller motor and hold position
+AC ,,accC      ;' set roller ramp-up rate (counts/s^2)
+DC ,,decC      ;' set roller ramp-down rate - asymmetric from ramp-up (counts/s^2)
+SP ,,velC      ;' set roller peak speed for trapezoidal profile (counts/s)
+
+' === Forward Move ===
+PR ,,distC     ;' queue forward move of distIn inches
+BG C           ;' start roller moving forward
+AM C           ;' wait for forward move to complete
+
+' === Backward Move ===
+PR ,,-distC    ;' queue return move of distIn inches
+BG C           ;' start roller moving backward
+AM C           ;' wait for return move to complete
+
+MO C           ;' de-energize roller motor
+EN

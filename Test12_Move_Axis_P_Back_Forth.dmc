@@ -1,0 +1,59 @@
+' Test12_Move_Axis_P_Back_Forth.dmc
+' Jog Axis B downward until RLS triggers, then jog upward until FLS triggers, repeat.
+' FLS is physically at the top (fully retracted), RLS is at the bottom (fully extended).
+' CEB=2 reverses the encoder direction for servo stability, which also reverses which
+' physical direction each hardware limit protects. Hardware limits are therefore disabled
+' (LDB=3) for all jog motion, and limit detection relies solely on _LFB/_LRB polling.
+' With CEB=2: positive encoder = physically upward (toward FLS at top).
+'             negative encoder = physically downward (toward RLS at bottom).
+' _LRB = 0: RLS triggered (stop), _LRB = 1: RLS not yet triggered (keep jogging).
+' _LFB = 0: FLS triggered (stop), _LFB = 1: FLS not yet triggered (keep jogging).
+
+' === Physical Parameters ===
+pressCPR = 8192        ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6      ;' linear feed rate (rev/in) - fill in actual motor value
+
+' === Motion Parameters ===
+testVel = 2            ;' jog velocity (in/s)
+testAcc = 4            ;' acceleration / deceleration (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis B linear: velocity_in_s * LFR * CPR = counts/s
+velB = @INT[testVel * pressLFR * pressCPR]
+accB = @INT[testAcc * pressLFR * pressCPR]
+
+' === Initialization ===
+ST B           ;' stop presser if already moving
+AM B           ;' wait for presser to come to a full stop
+MO B           ;' cut power to presser motor
+CEB=2          ;' reverse encoder direction for servo stability
+DP ,0          ;' define current presser position as zero reference
+SH B           ;' energize presser motor and hold position
+AC ,accB       ;' set presser ramp-up rate (counts/s^2)
+DC ,accB       ;' set presser ramp-down rate (counts/s^2)
+LDB=3          ;' disable hardware limits - CEB=2 reverses their protection direction
+
+' === Main Loop ===
+#loop
+
+' --- Jog downward until RLS triggers (software detection) ---
+JG ,-velB      ;' negative jog = physically downward (toward RLS at bottom)
+BG B           ;' start presser jogging downward
+#waitRLS
+JP #waitRLS,(_LRB=1)   ;' keep jogging until RLS switch triggers
+ST B           ;' RLS detected - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+
+' --- Jog upward until FLS triggers (software detection) ---
+JG ,velB       ;' positive jog = physically upward (toward FLS at top)
+BG B           ;' start presser jogging upward
+#waitFLS
+JP #waitFLS,(_LFB=1)   ;' keep jogging until FLS switch triggers
+ST B           ;' FLS detected - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+
+JP #loop       ;' repeat cycle indefinitely
+
+LDB=0          ;' re-enable hardware limits on exit
+MO B           ;' de-energize presser motor
+EN

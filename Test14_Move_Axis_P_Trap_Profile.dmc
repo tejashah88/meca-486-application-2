@@ -1,0 +1,52 @@
+' Test14_Move_Axis_P_Trap_Profile.dmc
+' Move Axis B forward (physically downward) then backward (physically upward) once
+' using a trapezoidal motion profile. Runs once, does not loop.
+' CEB=2 reverses the encoder direction for servo stability, which also reverses which
+' physical direction each hardware limit protects. Hardware limits are therefore disabled
+' (LDB=3) for all motion.
+' With CEB=2: positive encoder = physically upward (toward FLS at top).
+'             negative encoder = physically downward (toward RLS at bottom).
+
+' === Physical Parameters ===
+pressCPR = 8192        ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6      ;' linear feed rate (rev/in) - 6 mm/rev converted to rev/in
+
+' === Motion Parameters ===
+distIn  = 2            ;' move distance (in)
+trapVel = 1            ;' max (slew) velocity (in/s)
+trapAcc = 2            ;' acceleration ramp (in/s^2)
+trapDec = 2            ;' deceleration ramp (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis B linear: distance_in * LFR * CPR = counts
+'               velocity_in_s * LFR * CPR = counts/s
+distB = @INT[distIn  * pressLFR * pressCPR]
+velB  = @INT[trapVel * pressLFR * pressCPR]
+accB  = @INT[trapAcc * pressLFR * pressCPR]
+decB  = @INT[trapDec * pressLFR * pressCPR]
+
+' === Initialization ===
+ST B           ;' stop presser if already moving
+AM B           ;' wait for presser to come to a full stop
+MO B           ;' cut power to presser motor
+CEB=2          ;' reverse encoder direction - required for servo loop stability
+DP ,0          ;' define current presser position as zero reference
+SH B           ;' energize presser motor and hold position
+AC ,accB       ;' set presser ramp-up rate (counts/s^2)
+DC ,decB       ;' set presser ramp-down rate - asymmetric from ramp-up (counts/s^2)
+SP ,velB       ;' set presser peak speed for trapezoidal profile (counts/s)
+LDB=3          ;' disable hardware limits - CEB=2 reverses their protection direction
+
+' === Forward Move (physically downward) ===
+PR ,-distB     ;' queue forward move of distIn inches (physically downward)
+BG B           ;' start presser moving downward
+AM B           ;' wait for forward move to complete
+
+' === Backward Move (physically upward) ===
+PR ,distB      ;' queue return move of distIn inches (physically upward)
+BG B           ;' start presser moving upward
+AM B           ;' wait for return move to complete
+
+LDB=0          ;' re-enable hardware limits on exit
+MO B           ;' de-energize presser motor
+EN

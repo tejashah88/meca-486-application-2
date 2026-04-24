@@ -1,0 +1,40 @@
+' Test02_Move_Axis_R_Until_Limit.dmc
+' Jog Axis C forward until the forward limit switch (FLS) fires, then stop.
+' _LFC = 0: FLS not yet triggered (keep jogging); _LFC = 1: FLS triggered (stop).
+
+' === Physical Parameters ===
+pi      = 3.14159265   ' circumference constant
+rolDiam = 1.5          ' roller wheel diameter (in)
+rolCPR  = 8192         ' encoder counts per revolution (count/rev)
+
+' === Motion Parameters ===
+testVel = 2            ' jog velocity (in/s)
+testAcc = 4            ' acceleration / deceleration (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis C linear: velocity_in_s / (pi * diameter) = rev/s, rev/s * CPR = counts/s
+velC = @INT[(testVel / (pi * rolDiam)) * rolCPR]
+accC = @INT[(testAcc / (pi * rolDiam)) * rolCPR]
+
+' === Initialization ===
+ST C           ;' stop roller if already moving
+AM C           ;' wait for roller to come to a full stop
+MO C           ;' cut power to roller motor
+CEC=2          ;' reverse encoder direction to match physical motor rotation
+DP ,,0         ;' define current roller position as zero reference
+SH C           ;' energize roller motor and hold position
+AC ,,accC      ;' set roller ramp-up rate (counts/s^2)
+DC ,,accC      ;' set roller ramp-down rate (counts/s^2)
+
+' === Jog Forward ===
+JG ,,velC      ;' set roller to jog forward continuously at testVel
+BG C           ;' start roller jogging
+
+' === Poll for Forward Limit Switch ===
+#poll
+JP #poll,(_LFC=0)  ;' keep jogging while FLS not yet triggered
+ST C               ;' FLS detected - decelerate roller to a stop
+AM C               ;' wait for roller to fully stop
+
+MO C               ;' de-energize roller motor
+EN

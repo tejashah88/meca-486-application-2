@@ -1,0 +1,198 @@
+' Main_Motion_Program.dmc
+' Integrated motion program for food bar packaging machine.
+' Performs Axis B homing at startup, then runs indefinitely:
+'   1. Axis C jogs until registration mark (DI3) found, rolls over, holds.
+'   2. Axis B completes full press/seal/cut/retract cycle.
+'   3. Repeat.
+' Axes run strictly sequentially - no multi-threading.
+' DI3 uses NC terminal: @IN[3]=1 not triggered, @IN[3]=0 triggered.
+' CEB=2: Axis B positive = physically upward, negative = physically downward.
+' CEC=2: Axis C encoder direction matched to physical rotation.
+' Uses S0, S1, S2, S3, S4 parameters.
+
+' === Physical Parameters ===
+pi       = 3.14159265   ;' circumference constant
+' --- Axis C (roller) ---
+rolCPR   = 8192         ;' encoder counts per revolution (count/rev)
+rolDiam  = 1.5          ;' roller wheel diameter (in)
+' --- Axis B (presser) ---
+pressCPR = 8192         ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6       ;' linear feed rate (rev/in) - 6 mm/rev converted to rev/in
+Kt       = 0.9          ;' motor torque constant (lb-in/Arms)
+Ipeak    = 19.5         ;' drive peak current (Arms)
+
+' === S0: Homing Parameters (Axis B) ===
+hmgVel  = 1             ;' S0_homingVelocity_P  - homing jog speed (in/s)
+hmgAcc  = 5             ;' S0_homingAccel_P     - homing ramp-up rate (in/s^2)
+hmgDec  = 5             ;' S0_homingDecel_P     - homing ramp-down rate (in/s^2)
+restDst = 2             ;' S0_restDistance_P    - clearance above RLS for rest position (in)
+
+' === S1: Feed / Roll-Over Parameters (Axis C) ===
+feedVel  = 8            ;' S1_feedVelocity_R     - jog speed while searching for registration mark (in/s)
+feedAcc  = 100          ;' S1_feedAccel_R        - feed ramp-up rate (in/s^2)
+minDist  = 4.5          ;' S1_minFeedDistance_R  - minimum travel before registration mark is accepted (in)
+rollDist = 0.25         ;' S1_rollOverDistance_R - distance to roll past registration mark (in)
+rollDec  = (feedVel * feedVel) / (2 * rollDist)  ;' S1_feedDecel_R - decel to coast exactly rollDist past trigger (in/s^2)
+
+' === S2: Travel-to-Sealing Parameters (Axis B) ===
+' Presser travels from rest position down to 0.14 mm above the material surface for heating.
+cttDist = 0.14/25.4     ;' S3_cuttingDistance_P         - cutting gap: 0.14 mm from sealing to material surface (in)
+trvDist = restDst - cttDist  ;' S2_travelDistanceToSealing_P - rest position minus cutting gap (in)
+trvVel  = 5.0           ;' S2_travelVelocityToSealing_P - travel velocity (in/s)
+trvAcc  = 20.0          ;' travel acceleration (in/s^2)
+sealTm  = 0.5           ;' S2_sealingTime_P             - sealing dwell time (sec)
+sealMs  = @INT[sealTm * 1000]  ;' sealingTime converted to ms for WT command
+
+' === S3: Cutting Parameters (Axis B) ===
+' Presser jogs downward through the 0.14 mm cutting gap until torque threshold is detected.
+cttVel  = 1.0           ;' S3_cuttingVelocity_P        - cutting jog speed (in/s)
+cttAcc  = 20.0          ;' S3_cuttingAccel_P            - cutting ramp-up rate (in/s^2)
+Fcut    = 10            ;' S3_cuttingForce_P            - target cutting force (lbf)
+T0      = 0.07*8.850    ;' no-load starting torque of KR33 actuator (lb-in)
+screwEf = 0.90          ;' ball screw efficiency
+Ttotal  = T0 + (Fcut / (2*pi*pressLFR*screwEf))  ;' total motor torque required (lb-in)
+Ireq    = Ttotal / Kt                             ;' required motor current (Arms)
+cttTT   = (Ireq / Ipeak) * 10 * (-1)             ;' S3_cuttingTorqueThreshold_TT (V) - negative for downward
+cntN    = 100           ;' debounce samples - TM=1000 (1 ms/sample) -> 100 ms sustained sub-threshold TT
+Fmax    = 12            ;' S3_maxCuttingForce_P - hard force ceiling for approach and cutting (lbf)
+TmaxTot = T0 + (Fmax / (2*pi*pressLFR*screwEf)) ;' max allowable motor torque (lb-in)
+ImaxReq = TmaxTot / Kt                           ;' max allowable motor current (Arms)
+cttTL   = (ImaxReq / Ipeak) * 10                 ;' TL voltage for 12 lbf ceiling (V)
+
+' === S4: Retract Parameters (Axis B) ===
+retVel  = 5.0           ;' S4_retractVelocityToRest_P  - retract speed (in/s)
+retAcc  = 20.0          ;' S4_retractAccelToRest_P     - retract ramp-up rate (in/s^2)
+retDec  = 20.0          ;' S4_retractDecelToRest_P     - retract ramp-down rate (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis B: distance_in * pressLFR * pressCPR = counts
+hmgVelB  = @INT[hmgVel  * pressLFR * pressCPR]
+hmgAccB  = @INT[hmgAcc  * pressLFR * pressCPR]
+hmgDecB  = @INT[hmgDec  * pressLFR * pressCPR]
+restCts  = @INT[restDst * pressLFR * pressCPR]
+trvDistB = @INT[trvDist * pressLFR * pressCPR]
+trvVelB  = @INT[trvVel  * pressLFR * pressCPR]
+trvAccB  = @INT[trvAcc  * pressLFR * pressCPR]
+cttVelB  = @INT[cttVel  * pressLFR * pressCPR]
+cttAccB  = @INT[cttAcc  * pressLFR * pressCPR]
+retVelB  = @INT[retVel  * pressLFR * pressCPR]
+retAccB  = @INT[retAcc  * pressLFR * pressCPR]
+retDecB  = @INT[retDec  * pressLFR * pressCPR]
+' Axis C: distance_in / (pi * diameter) * rolCPR = counts
+feedVelC  = @INT[(feedVel  / (pi * rolDiam)) * rolCPR]
+feedAccC  = @INT[(feedAcc  / (pi * rolDiam)) * rolCPR]
+minDistC  = @INT[(minDist  / (pi * rolDiam)) * rolCPR]
+rollDecC  = @INT[(rollDec  / (pi * rolDiam)) * rolCPR]
+
+' === Initialization: Both Axes ===
+ST             ;' stop all axes if already moving
+AM             ;' wait for all axes to stop
+MO             ;' cut power to all motors
+CEB=2          ;' Axis B: reverse encoder direction for servo stability
+CEC=2          ;' Axis C: reverse encoder direction to match physical rotation
+DP ,0,0        ;' zero both axis positions
+WT 500         ;' wait for drives to fully disable before re-enabling
+SH             ;' energize all motors and hold position
+LDB=3          ;' disable Axis B hardware limits - CEB=2 reverses their protection direction
+LDC=3          ;' disable Axis C hardware limits
+
+' === Startup: Axis B Homing Sequence ===
+AC ,hmgAccB    ;' set homing ramp-up rate (counts/s^2)
+DC ,hmgDecB    ;' set homing ramp-down rate (counts/s^2)
+
+' Step 1: Jog downward until RLS triggers
+JG ,-hmgVelB   ;' jog downward toward RLS
+BG B
+#waitRLS
+JP #waitRLS,(_LRB=1)   ;' keep jogging until RLS triggers
+ST B
+AM B
+WT 250         ;' pause for stable RLS reading
+
+' Step 2: Zero position at RLS
+DP ,0          ;' RLS trigger point = position zero
+
+' Step 3: Jog upward until FLS triggers
+JG ,hmgVelB    ;' jog upward toward FLS
+BG B
+#waitFLS
+JP #waitFLS,(_LFB=1)   ;' keep jogging until FLS triggers
+ST B
+AM B
+WT 250         ;' pause for stable FLS reading
+
+' Step 4: Record travel range and move to rest position
+flsPos = _TPB  ;' store FLS position (total travel range in counts)
+AC ,hmgAccB
+DC ,hmgDecB
+SP ,hmgVelB
+PA ,restCts    ;' move to rest position (S0_restDistance_P above RLS)
+BG B
+AM B
+restPos = _TPB ;' record rest position for retract target
+
+' === Main Loop ===
+#loop
+
+' --- Axis C: Jog forward ignoring registration mark for first minDist inches ---
+DP ,,0         ;' reset Axis C position reference to zero at start of each cycle
+AC ,,feedAccC  ;' set feed ramp-up rate (counts/s^2)
+DC ,,rollDecC  ;' pre-load roll-over decel so ST uses it immediately when trigger fires
+JG ,,feedVelC  ;' jog forward to search for registration mark
+BG C           ;' start roller jogging forward
+#minTrav
+JP #minTrav,(_TPC<minDistC)   ;' wait until minimum travel distance is reached
+
+' --- Axis C: Accept registration mark (DI3) and roll over ---
+#waitReg
+JP #waitReg,(@IN[3]=1)   ;' keep jogging until DI3 triggers (NC opens)
+ST C           ;' begin deceleration - pre-loaded DC coasts axis to stop over exactly rollDist
+AM C           ;' wait for roll-over to complete
+
+' --- Axis B: Travel downward to sealing position ---
+TL ,cttTL      ;' cap torque at 12 lbf ceiling during approach
+AC ,trvAccB    ;' set travel ramp-up rate (counts/s^2)
+DC ,trvAccB    ;' set travel ramp-down rate (counts/s^2)
+SP ,trvVelB    ;' set travel speed (counts/s)
+PR ,-trvDistB  ;' move downward to sealing position
+BG B           ;' start travel
+AM B           ;' wait for travel to complete
+
+' --- Axis B: Dwell at sealing position ---
+WT sealMs      ;' hold at sealing position for S2_sealingTime_P
+
+' --- Axis B: Cutting stroke - jog downward until torque threshold ---
+TL ,cttTL      ;' tighten torque cap to 12 lbf ceiling for cutting stroke
+cntHit  = 0
+AC ,cttAccB    ;' set cutting ramp-up rate (counts/s^2)
+DC ,cttAccB    ;' set cutting ramp-down rate (counts/s^2)
+JG ,-cttVelB   ;' jog downward for cutting stroke
+BG B           ;' start cutting jog
+#cutPoll
+JP #ctRset,(_TTB>cttTT)    ;' above threshold: reset counter and keep jogging
+cntHit = cntHit + 1        ;' below threshold: increment consecutive hit counter
+JP #cutPoll,(cntHit<cntN)  ;' not enough consecutive hits: keep polling
+JP #ctDone                 ;' cntN consecutive hits confirmed: exit
+#ctRset
+cntHit = 0                 ;' noise spike: reset counter
+JP #cutPoll
+#ctDone
+ttHit = _TTB   ;' record actual TT value at detection
+ST B           ;' torque threshold reached - stop presser
+AM B           ;' wait for presser to fully stop
+TL ,9.998      ;' restore full torque limit for retract
+
+' --- Axis B: Retract to rest position ---
+AC ,retAccB    ;' set retract ramp-up rate (counts/s^2)
+DC ,retDecB    ;' set retract ramp-down rate (counts/s^2)
+SP ,retVelB    ;' set retract speed (counts/s)
+PA ,restPos    ;' absolute move back to rest position
+BG B           ;' start retract
+AM B           ;' wait for retract to complete
+
+JP #loop       ;' cycle complete - resume Axis C for next bar
+
+LDB=0          ;' re-enable Axis B hardware limits on exit
+LDC=0          ;' re-enable Axis C hardware limits on exit
+MO             ;' de-energize all motors
+EN

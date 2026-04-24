@@ -1,0 +1,81 @@
+' Test15_Move_Axis_P_Until_Torque_Limit.dmc
+' Jog Axis B downward until the torque output (TT) exceeds the cutting threshold,
+' then retract upward until FLS triggers. Assumes homing has been performed prior.
+' CEB=2 reverses the encoder direction for servo stability, which also reverses which
+' physical direction each hardware limit protects. Hardware limits are therefore disabled
+' (LDB=3) for all motion, and limit detection relies solely on _LFB polling.
+' With CEB=2: positive encoder = physically upward (toward FLS at top).
+'             negative encoder = physically downward (toward RLS at bottom).
+
+' === Physical Parameters ===
+pi      = 3.14159265   ;' circumference constant
+pressCPR = 8192        ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6      ;' linear feed rate (rev/in) - 6 mm/rev converted to rev/in
+Kt      = 0.9          ;' motor torque constant (lb-in/Arms)
+Ipeak   = 19.5         ;' drive peak current (Arms)
+
+' === S3: Cutting Parameters ===
+cttVel  = 0.4          ;' S3_cuttingVelocity_P        - cutting jog speed (in/s)
+cttAcc  = 0.4            ;' S3_cuttingAccel_P            - cutting ramp-up rate (in/s^2)
+Fcut    = 10           ;' S3_cuttingForce_P            - target cutting force (lbf)
+T0      = 0.07*8.850   ;' no-load starting torque of KR33 actuator (lb-in) - 0.07 N-m from THK catalog
+screwEf = 0.90         ;' ball screw efficiency - fill from THK KR33 catalog (typically 0.90+)
+Ttotal  = T0 + (Fcut / (2*pi*pressLFR*screwEf))  ;' total motor torque magnitude required (lb-in)
+Ireq    = Ttotal / Kt                            ;' required motor current magnitude (Arms)
+cttTT   = (Ireq / Ipeak) * 10 * (-1)             ;' S3_cuttingTorqueThreshold_TT - TT voltage threshold (V) - negative for downward stroke
+
+' === S4: Retract Parameters ===
+retVel  = 1            ;' S4_retractVelocityToRest_P  - retract jog speed (in/s)
+retAcc  = 2            ;' S4_retractAccelToRest_P     - retract ramp-up rate (in/s^2)
+retDec  = 2            ;' S4_retractDecelToRest_P     - retract ramp-down rate (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+cttVelB = @INT[cttVel * pressLFR * pressCPR]
+cttAccB = @INT[cttAcc * pressLFR * pressCPR]
+retVelB = @INT[retVel * pressLFR * pressCPR]
+retAccB = @INT[retAcc * pressLFR * pressCPR]
+retDecB = @INT[retDec * pressLFR * pressCPR]
+
+' === Initialization ===
+ST B           ;' stop presser if already moving
+AM B           ;' wait for presser to come to a full stop
+MO B           ;' cut power to presser motor
+CEB=2          ;' reverse encoder direction - required for servo loop stability
+DP ,0          ;' define current presser position as zero reference
+SH B           ;' energize presser motor and hold position
+AC ,cttAccB    ;' set cutting ramp-up rate (counts/s^2)
+DC ,cttAccB    ;' set cutting ramp-down rate (counts/s^2)
+LDB=3          ;' disable hardware limits - CEB=2 reverses their protection direction
+
+' === Cutting Stroke: Jog downward until torque threshold is exceeded ===
+cntN    = 100          ;' number of consecutive samples required to confirm contact
+                       ;' TM=1000 (default, 1 ms/sample) -> cntN=100 requires 100 ms sustained sub-threshold TT
+cntHit  = 0            ;' debounce counter
+JG ,-cttVelB   ;' negative jog = physically downward (toward RLS at bottom)
+BG B           ;' start presser jogging downward
+#cutPoll
+JP #ctRset,(_TTB>cttTT)    ;' above threshold: reset counter and keep jogging
+cntHit = cntHit + 1        ;' below threshold: increment consecutive hit counter
+JP #cutPoll,(cntHit<cntN)  ;' not enough consecutive hits yet: keep polling
+JP #ctDone                 ;' cntN consecutive hits confirmed: exit
+#ctRset
+cntHit = 0                 ;' noise spike recovered: reset counter
+JP #cutPoll
+#ctDone
+ttHit = _TTB   ;' record actual TT value at moment threshold was confirmed
+ST B           ;' torque threshold reached - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+
+' === Retract: Jog upward until FLS triggers ===
+AC ,retAccB    ;' set retract ramp-up rate (counts/s^2)
+DC ,retDecB    ;' set retract ramp-down rate (counts/s^2)
+JG ,retVelB    ;' positive jog = physically upward (toward FLS at top)
+BG B           ;' start presser retracting upward
+#retPoll
+JP #retPoll,(_LFB=1)   ;' keep jogging until FLS switch triggers
+ST B           ;' FLS reached - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+
+LDB=0          ;' re-enable hardware limits on exit
+MO B           ;' de-energize presser motor
+EN

@@ -1,0 +1,63 @@
+' Sub01_Simulated_Axis_R.dmc
+' Simulate Axis C: jog forward until registration mark (digital input DI3) is triggered,
+' roll over S1_rollOverDistance_R, hold position, wait 3 seconds (pressing gap),
+' then resume loop. Uses S1 parameters.
+' DI3 wired on I/O (A-D) connector: switch between Pin 18 (DI3) and Pin 17 (INCOM0)
+' DI3 uses NC terminal: @IN[3] = 1 when not pressed (keep jogging)
+'                        @IN[3] = 0 when pressed (registration mark detected, stop and roll over)
+
+' === Physical Parameters ===
+pi      = 3.14159265   ;' circumference constant
+rolCPR  = 8192         ;' encoder counts per revolution (count/rev)
+rolDiam = 1.5          ;' roller wheel diameter (in)
+
+' === S1: Feed / Roll-Over Parameters ===
+feedVel  = 4            ;' S1_feedVelocity_R     - jog speed while searching for registration mark (in/s)
+feedAcc  = 100          ;' S1_feedAccel_R        - feed ramp-up rate (in/s^2)
+minDist  = 4.5          ;' S1_minFeedDistance_R  - minimum travel before registration mark is accepted (in)
+rollDist = 0.25         ;' S1_rollOverDistance_R - distance to roll past registration mark (in)
+rollDec  = (feedVel * feedVel) / (2 * rollDist)  ;' S1_feedDecel_R - decel to coast exactly rollDist past trigger (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis C linear: distance_in / (pi * diameter) = revolutions, revolutions * CPR = counts
+feedVelC  = @INT[(feedVel  / (pi * rolDiam)) * rolCPR]
+feedAccC  = @INT[(feedAcc  / (pi * rolDiam)) * rolCPR]
+minDistC  = @INT[(minDist  / (pi * rolDiam)) * rolCPR]
+rollDecC  = @INT[(rollDec  / (pi * rolDiam)) * rolCPR]
+
+' === Initialization ===
+ST C           ;' stop roller if already moving
+AM C           ;' wait for roller to come to a full stop
+MO C           ;' cut power to roller motor
+LDC=3          ;' disable hardware limits
+CEC=2          ;' reverse encoder direction to match physical motor rotation
+DP ,,0         ;' define current roller position as zero reference
+SH C           ;' energize roller motor and hold position
+
+' === Main Loop ===
+#loop
+DP ,,0         ;' reset position reference to zero at start of each cycle
+
+' --- Jog forward, ignoring registration mark for first minDist inches ---
+AC ,,feedAccC  ;' set feed ramp-up rate (counts/s^2)
+DC ,,rollDecC  ;' pre-load roll-over decel so ST uses it immediately when trigger fires
+JG ,,feedVelC  ;' jog forward to search for registration mark
+BG C           ;' start roller jogging forward
+#minTrav
+JP #minTrav,(_TPC<minDistC)   ;' wait until minimum travel distance is reached
+
+' --- Now accept registration mark (DI3) ---
+#waitReg
+JP #waitReg,(@IN[3]=1)   ;' keep jogging until DI3 triggers (NC opens)
+
+' --- Roll over S1_rollOverDistance_R: decelerate from jog speed to stop over rollDist ---
+ST C           ;' begin deceleration - pre-loaded DC coasts axis to stop over exactly rollDist
+AM C           ;' wait for roll-over to complete
+
+' --- Hold position for pressing gap (5 seconds) ---
+WT 5000        ;' wait 5 s while Axis B performs press/seal/cut/retract cycle
+
+JP #loop       ;' registration mark processed - resume searching for next
+
+MO C           ;' de-energize roller motor
+EN

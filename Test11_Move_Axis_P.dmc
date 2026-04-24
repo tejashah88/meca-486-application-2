@@ -1,0 +1,54 @@
+' Test11_Move_Axis_P.dmc
+' Move Axis B forward 10 revolutions (physically downward), wait 0.5 s,
+' move backward 10 revolutions (physically upward), wait 0.5 s, repeat on loop.
+' CEB=2 reverses the encoder direction for servo stability, which also reverses which
+' physical direction each hardware limit protects. Hardware limits are therefore disabled
+' (LDB=3) for all motion, relying on AM B to stop at the intended position instead.
+' With CEB=2: positive encoder = physically upward (toward FLS at top).
+'             negative encoder = physically downward (toward RLS at bottom).
+
+' === Physical Parameters ===
+pressCPR = 8192        ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6      ;' linear feed rate (rev/in) - 6 mm/rev converted to rev/in
+
+' === Motion Parameters ===
+distRev = 10           ;' move distance (rev)
+testVel = 1            ;' velocity (in/s)
+testAcc = 2            ;' acceleration / deceleration (in/s^2)
+
+' === Unit Conversions: human units -> encoder counts ===
+' Axis B linear: distance_rev * CPR = counts
+'               velocity_in_s * LFR * CPR = counts/s
+distB = @INT[distRev * pressCPR]
+velB  = @INT[testVel * pressLFR * pressCPR]
+accB  = @INT[testAcc * pressLFR * pressCPR]
+
+' === Initialization ===
+ST B           ;' stop presser if already moving
+AM B           ;' wait for presser to come to a full stop
+MO B           ;' cut power to presser motor
+CEB=2          ;' reverse encoder direction - required for servo loop stability
+DP ,0          ;' define current presser position as zero reference
+SH B           ;' energize presser motor and hold position
+AC ,accB       ;' set presser ramp-up rate (counts/s^2)
+DC ,accB       ;' set presser ramp-down rate (counts/s^2)
+SP ,velB       ;' set presser cruising speed (counts/s)
+LDB=3          ;' disable hardware limits - CEB=2 reverses their protection direction
+
+' === Main Loop ===
+#loop
+PR ,-distB     ;' queue forward move of distRev revolutions (physically downward)
+BG B           ;' start presser moving downward
+AM B           ;' wait for downward move to complete
+WT 500         ;' hold presser stationary for 0.5 s
+
+PR ,distB      ;' queue return move of distRev revolutions (physically upward)
+BG B           ;' start presser moving upward
+AM B           ;' wait for upward move to complete
+WT 500         ;' hold presser stationary for 0.5 s
+
+JP #loop       ;' repeat cycle indefinitely
+
+LDB=0          ;' re-enable hardware limits on exit
+MO B           ;' de-energize presser motor
+EN

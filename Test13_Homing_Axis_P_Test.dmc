@@ -1,0 +1,68 @@
+' Test13_Homing_Axis_P_Test.dmc
+' Perform a basic homing sequence for Axis B (without built-in HM command).
+' Jogs downward to RLS, zeros position there, jogs upward to FLS, records
+' travel range, then moves to rest position S0_restDistance_P above RLS.
+' CEB=2 is required for servo stability.
+' With CEB=2: positive encoder = physically upward (toward FLS at top).
+'             negative encoder = physically downward (toward RLS at bottom).
+' Hardware limits disabled (LDB=3) - CEB=2 reverses their protection direction.
+
+' === Physical Parameters ===
+pressCPR = 8192        ;' encoder counts per revolution (count/rev)
+pressLFR = 25.4/6      ;' linear feed rate (rev/in) - fill in actual motor value
+
+' === S0: Homing Parameters ===
+hmgVel  = 1            ;' S0_homingVelocity_P - homing jog speed (in/s)
+hmgAcc  = 5            ;' S0_homingAccel_P    - homing ramp-up rate (in/s^2)
+hmgDec  = 5            ;' S0_homingDecel_P    - homing ramp-down rate (in/s^2)
+restDst = 2            ;' S0_restDistance_P   - clearance above RLS for rest position (in)
+
+' === Unit Conversions: human units -> encoder counts ===
+hmgVelB  = @INT[hmgVel  * pressLFR * pressCPR]
+hmgAccB  = @INT[hmgAcc  * pressLFR * pressCPR]
+hmgDecB  = @INT[hmgDec  * pressLFR * pressCPR]
+restCts  = @INT[restDst * pressLFR * pressCPR]
+
+' === Initialization ===
+ST B           ;' stop presser if already moving
+AM B           ;' wait for presser to come to a full stop
+MO B           ;' cut power to presser motor
+CEB=2          ;' reverse encoder direction - required for servo loop stability
+DP ,0          ;' define current presser position as zero reference
+SH B           ;' energize presser motor and hold position
+AC ,hmgAccB    ;' set homing ramp-up rate (counts/s^2)
+DC ,hmgDecB    ;' set homing ramp-down rate (counts/s^2)
+LDB=3          ;' disable hardware limits - CEB=2 reverses their protection direction
+
+' === Step 1: Jog downward until RLS triggers ===
+JG ,-hmgVelB   ;' negative jog = physically downward (toward RLS at bottom)
+BG B           ;' start presser jogging downward
+#waitRLS
+JP #waitRLS,(_LRB=1)   ;' keep jogging until RLS switch triggers
+ST B           ;' RLS detected - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+WT 250         ;' pause to ensure RLS reading is stable before zeroing
+
+' === Step 2: Zero position at RLS ===
+DP ,0          ;' define RLS trigger point as position zero
+
+' === Step 3: Jog upward until FLS triggers ===
+JG ,hmgVelB    ;' positive jog = physically upward (toward FLS at top)
+BG B           ;' start presser jogging upward
+#waitFLS
+JP #waitFLS,(_LFB=1)   ;' keep jogging until FLS switch triggers
+ST B           ;' FLS detected - decelerate presser to a stop
+AM B           ;' wait for presser to fully stop
+WT 250         ;' pause to ensure FLS reading is stable before recording position
+
+' === Step 4: Record FLS position as known travel range ===
+flsPos = _TPB  ;' store FLS encoder position (total travel range in counts)
+
+' === Step 5: Move to rest position (S0_restDistance_P above RLS) ===
+PA ,restCts    ;' absolute move to rest position (positive = upward from RLS at 0)
+BG B           ;' start presser moving to rest position
+AM B           ;' wait for move to complete
+
+LDB=0          ;' re-enable hardware limits on exit
+MO B           ;' de-energize presser motor
+EN
